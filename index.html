@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <title>ÇubukCord</title>
+  <style>
+    body {
+      background: #202225;
+      color: white;
+      font-family: 'Segoe UI', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .container {
+      background: #2f3136;
+      padding: 20px;
+      margin-top: 30px;
+      border-radius: 10px;
+      max-width: 500px;
+      width: 100%;
+    }
+    input, button {
+      width: 100%;
+      padding: 10px;
+      margin-top: 10px;
+      border: none;
+      border-radius: 5px;
+    }
+    button {
+      background: #5865f2;
+      color: white;
+      cursor: pointer;
+    }
+    #chat {
+      height: 200px;
+      overflow-y: auto;
+      background: #36393f;
+      padding: 10px;
+      border-radius: 5px;
+      margin: 10px 0;
+    }
+    .msg strong { color: #7289da; }
+
+    #videoContainer {
+      display: none;
+      position: fixed;
+      top: 60px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 640px;
+      height: 360px;
+      background: black;
+      border-radius: 8px;
+      overflow: hidden;
+      z-index: 999;
+      box-shadow: 0 0 15px #5865f2aa;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    #screenShareInfo {
+      display: none;
+      background: #5865f2;
+      padding: 8px 16px;
+      border-radius: 20px;
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 1000;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+
+<div class="container" id="authArea">
+  <h2>ÇubukCord</h2>
+  <input type="text" id="username" placeholder="Kullanıcı Adı">
+  <button onclick="createRoom()">➕ Oda Oluştur</button>
+  <button onclick="document.getElementById('joinDiv').style.display='block'">🔑 Odaya Katıl</button>
+  <div id="joinDiv" style="display:none;">
+    <input type="text" id="joinRoomCode" placeholder="Oda Kodu">
+    <button onclick="joinRoomWithCode()">Katıl</button>
+  </div>
+</div>
+
+<div class="container" id="chatArea" style="display:none;">
+  <h3>Oda: <span id="roomDisplay"></span></h3>
+  <div id="chat"></div>
+  <input type="text" id="message" placeholder="Mesaj...">
+  <button onclick="sendMessage()">Gönder</button>
+  <button id="startScreenShareBtn" onclick="startScreenShare()">📺 Ekran Paylaş</button>
+  <button id="stopScreenShareBtn" onclick="stopScreenShare()" style="display:none;">🛑 Durdur</button>
+</div>
+
+<div id="videoContainer">
+  <video id="remoteVideo" autoplay playsinline></video>
+</div>
+
+<div id="screenShareInfo" onclick="stopWatchingScreenShare()"></div>
+
+<!-- Firebase -->
+<script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-database-compat.js"></script>
+
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyChHJdtvhYLDGaV3VbnyEbST7r4bKPIC5I",
+  authDomain: "cubukcord.firebaseapp.com",
+  databaseURL: "https://cubukcord-default-rtdb.firebaseio.com",
+  projectId: "cubukcord",
+  storageBucket: "cubukcord.appspot.com",
+  messagingSenderId: "568101870182",
+  appId: "1:568101870182:web:0e1d046494613dc04a2ba7"
+};
+
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+let username = "";
+let roomCode = "";
+let pc = null;
+let localStream = null;
+
+const remoteVideo = document.getElementById("remoteVideo");
+const videoContainer = document.getElementById("videoContainer");
+const screenShareInfo = document.getElementById("screenShareInfo");
+
+function generateRoomCode() {
+  return Math.random().toString(36).substr(2, 6).toUpperCase();
+}
+
+function createRoom() {
+  username = document.getElementById("username").value.trim();
+  if (!username) return alert("Kullanıcı adı gerekli.");
+  roomCode = generateRoomCode();
+  startChat();
+}
+
+function joinRoomWithCode() {
+  username = document.getElementById("username").value.trim();
+  roomCode = document.getElementById("joinRoomCode").value.trim().toUpperCase();
+  if (!username || !roomCode) return alert("Bilgileri doldurun.");
+  startChat();
+}
+
+function startChat() {
+  document.getElementById("authArea").style.display = "none";
+  document.getElementById("chatArea").style.display = "block";
+  document.getElementById("roomDisplay").textContent = roomCode;
+  listenForMessages();
+  listenForScreenShare();
+}
+
+function sendMessage() {
+  const text = document.getElementById("message").value.trim();
+  if (!text) return;
+  db.ref("rooms/" + roomCode).push({ user: username, text, time: Date.now() });
+  document.getElementById("message").value = "";
+}
+
+function listenForMessages() {
+  const chat = document.getElementById("chat");
+  chat.innerHTML = "";
+  db.ref("rooms/" + roomCode).on("child_added", snap => {
+    const msg = snap.val();
+    const div = document.createElement("div");
+    div.className = "msg";
+    div.innerHTML = `<strong>${msg.user}:</strong> ${msg.text}`;
+    chat.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;
+  });
+}
+
+async function startScreenShare() {
+  try {
+    localStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+  } catch (e) {
+    return alert("Erişim reddedildi.");
+  }
+
+  document.getElementById("startScreenShareBtn").style.display = "none";
+  document.getElementById("stopScreenShareBtn").style.display = "inline-block";
+
+  pc = new RTCPeerConnection();
+
+  localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+
+  pc.onicecandidate = e => {
+    if (e.candidate) {
+      db.ref("screenShare/" + roomCode + "/candidates").push(JSON.stringify(e.candidate));
+    }
+  };
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await db.ref("screenShare/" + roomCode + "/offer").set(JSON.stringify(offer));
+
+  db.ref("screenShare/" + roomCode + "/answer").on("value", async snap => {
+    if (!snap.exists()) return;
+    const answer = JSON.parse(snap.val());
+    await pc.setRemoteDescription(answer);
+  });
+
+  db.ref("screenShare/" + roomCode + "/candidatesWatcher").on("child_added", snap => {
+    const cand = JSON.parse(snap.val());
+    pc.addIceCandidate(cand);
+  });
+
+  screenShareInfo.innerText = `${username} ekran paylaşıyor`;
+  screenShareInfo.style.display = "block";
+}
+
+function stopScreenShare() {
+  if (pc) pc.close();
+  if (localStream) localStream.getTracks().forEach(t => t.stop());
+  pc = null;
+  localStream = null;
+  db.ref("screenShare/" + roomCode).remove();
+  document.getElementById("startScreenShareBtn").style.display = "inline-block";
+  document.getElementById("stopScreenShareBtn").style.display = "none";
+  screenShareInfo.style.display = "none";
+}
+
+async function startWatchingScreenShare() {
+  if (pc) return; // zaten bağlandıysa
+
+  pc = new RTCPeerConnection();
+
+  pc.ontrack = event => {
+    remoteVideo.srcObject = event.streams[0];
+    videoContainer.style.display = "block";
+    remoteVideo.play().catch(() => {});
+  };
+
+  db.ref("screenShare/" + roomCode + "/offer").once("value").then(async snap => {
+    if (!snap.exists()) return;
+    const offer = JSON.parse(snap.val());
+    await pc.setRemoteDescription(offer);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    db.ref("screenShare/" + roomCode + "/answer").set(JSON.stringify(answer));
+  });
+
+  db.ref("screenShare/" + roomCode + "/candidates").on("child_added", snap => {
+    const cand = JSON.parse(snap.val());
+    pc.addIceCandidate(cand);
+  });
+
+  pc.onicecandidate = e => {
+    if (e.candidate) {
+      db.ref("screenShare/" + roomCode + "/candidatesWatcher").push(JSON.stringify(e.candidate));
+    }
+  };
+
+  screenShareInfo.innerText = "Ekran izleniyor (Kapatmak için tıkla)";
+  screenShareInfo.style.display = "block";
+}
+
+function stopWatchingScreenShare() {
+  if (pc) pc.close();
+  pc = null;
+  remoteVideo.srcObject = null;
+  videoContainer.style.display = "none";
+  screenShareInfo.style.display = "none";
+}
+
+function listenForScreenShare() {
+  db.ref("screenShare/" + roomCode + "/offer").on("value", snap => {
+    if (snap.exists()) {
+      startWatchingScreenShare();
+    } else {
+      stopWatchingScreenShare();
+    }
+  });
+}
+</script>
+
+</body>
+</html>
